@@ -98,14 +98,34 @@ class TestTombstoneCompactor(unittest.TestCase):
         self.assertEqual(len(self.compactor.list_tombstones(only_uncompacted=False)), 2)
 
     def test_compaction_reclaims_old_epochs_beyond_retention(self) -> None:
-        """连续发布多个世代后执行合并，回收超出保留窗口的历史旧世代段。"""
+        """连续发布多个世代后执行合并，回收超出保留窗口且未被凭证锚定的历史旧世代段。"""
         s_extra = [_slot("S-LIVE-1", "Q1", "B01", "IMO9810001", 16.8)]
-        self.catalog.publish_epoch("ep3", s_extra, self.seg_svc.build_segment(s_extra).snapshot)
-        self.catalog.publish_epoch("ep4", s_extra, self.seg_svc.build_segment(s_extra).snapshot)
+        for tag in ("ep3", "ep4", "ep5", "ep6"):
+            self.catalog.publish_epoch(tag, s_extra, self.seg_svc.build_segment(s_extra).snapshot)
 
         report = self.compactor.compact_active_epoch(retain_recent_epochs=2)
+        # 超出保留窗口且未被任何撤单凭证引用的旧世代被回收（ep3/ep4/ep5）
         self.assertGreaterEqual(len(report.reclaimed_epoch_ids), 2)
         self.assertNotIn(report.target_epoch_id, report.reclaimed_epoch_ids)
+        # 定向撤船凭证引用的基线世代 ep1/ep2 即便超出保留窗口也绝不进入回收
+        self.assertNotIn(1, report.reclaimed_epoch_ids)
+        self.assertNotIn(2, report.reclaimed_epoch_ids)
+        protected = self.catalog.load_epoch_snapshot(1)
+        self.assertEqual(len(protected.live_slots()), 4)
+
+    def test_compaction_pins_voucher_baseline_epochs_against_reclamation(self) -> None:
+        """被撤船凭证引用的基线世代在任何保留窗口下都受保护，评估计划显式列出锚定世代。"""
+        plan = self.compactor.inspect_plan()
+        self.assertEqual(set(plan.voucher_protected_epoch_ids), {1, 2})
+        self.assertNotIn(1, plan.reclaimable_epoch_ids)
+        self.assertNotIn(2, plan.reclaimable_epoch_ids)
+
+        report = self.compactor.compact_active_epoch(retain_recent_epochs=1)
+        self.assertNotIn(1, report.reclaimed_epoch_ids)
+        self.assertNotIn(2, report.reclaimed_epoch_ids)
+        # 凭证基线的完整快照仍可加载，回退余地不被清理破坏
+        self.assertEqual(len(self.catalog.load_epoch_snapshot(2).slots), 4)
+        self.assertEqual(len(self.catalog.load_epoch_snapshot(1).live_slots()), 4)
 
     def test_compaction_respects_pinned_rollback_anchor_epoch(self) -> None:
         """显式锚定的历史安全世代在旧段回收中受到保护不会被删除。"""

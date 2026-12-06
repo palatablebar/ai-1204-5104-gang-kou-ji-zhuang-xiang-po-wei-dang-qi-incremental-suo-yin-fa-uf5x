@@ -38,6 +38,22 @@ def fetch_tombstones(store: QuayWalStore, only_uncompacted: bool = False) -> lis
     ]
 
 
+def fetch_voucher_baseline_epoch_ids(store: QuayWalStore) -> frozenset[int]:
+    """收集全部撤单凭证引用的基线世代（回滚来源/恢复目标与撤船来源/新世代）。
+
+    这些世代是撤单凭证可追溯、可回退的锚点，任何清理回收都不得删除其数据。
+    """
+    with store.read_connection() as conn:
+        rows = conn.execute(
+            "SELECT rolled_back_from_epoch, restored_epoch_id FROM withdrawal_vouchers"
+        ).fetchall()
+    pinned: set[int] = set()
+    for row in rows:
+        pinned.add(int(row["rolled_back_from_epoch"]))
+        pinned.add(int(row["restored_epoch_id"]))
+    return frozenset(pinned)
+
+
 def evaluate_compaction_plan(
     store: QuayWalStore,
     catalog: QuayEpochCatalogService,
@@ -52,8 +68,9 @@ def evaluate_compaction_plan(
     ratio = (tomb_count / total) if total > 0 else 0.0
 
     uncompacted = fetch_tombstones(store, only_uncompacted=True)
+    voucher_pinned = fetch_voucher_baseline_epoch_ids(store)
     epochs = catalog.list_epochs()
-    pinned = set(int(e) for e in pinned_epoch_ids) | {snapshot.metadata.epoch_id}
+    pinned = set(int(e) for e in pinned_epoch_ids) | {snapshot.metadata.epoch_id} | set(voucher_pinned)
     ordered_desc = sorted(epochs, key=lambda ep: ep.epoch_id, reverse=True)
     keep = {ep.epoch_id for ep in ordered_desc[: config.retain_recent_epochs]} | pinned
     reclaimable = tuple(
@@ -77,6 +94,7 @@ def evaluate_compaction_plan(
         tombstone_ratio=ratio,
         should_compact=should_compact,
         reclaimable_epoch_ids=reclaimable,
+        voucher_protected_epoch_ids=tuple(sorted(voucher_pinned)),
     )
 
 
@@ -132,7 +150,13 @@ def run_tombstone_compaction(
         if retain_recent_epochs is not None
         else config.retain_recent_epochs
     )
-    pinned_set = set(int(e) for e in pinned_epoch_ids) | {new_meta.epoch_id}
+    # 被撤船/回滚凭证引用的基线世代不进入清理回收，保留完整回退余地与凭证可追溯性。
+    voucher_pinned = fetch_voucher_baseline_epoch_ids(store)
+    pinned_set = (
+        set(int(e) for e in pinned_epoch_ids)
+        | {new_meta.epoch_id}
+        | set(voucher_pinned)
+    )
     reclaimed_ids = catalog.reclaim_old_epochs(
         retain_recent=retain,
         pinned_epoch_ids=pinned_set,

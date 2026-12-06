@@ -24,6 +24,56 @@ from .contracts import (
 )
 
 
+def _snapshot_contains_at_risk_slots(
+    snapshot,
+    affected_imos: set[str],
+    affected_quays: set[str],
+) -> bool:
+    """判断世代快照的存活档期中是否包含涉险船舶 IMO 或涉险泊区的船期。"""
+    if not affected_imos and not affected_quays:
+        return False
+    for slot in snapshot.live_slots():
+        if slot.vessel_imo in affected_imos or slot.quay_code in affected_quays:
+            return True
+    return False
+
+
+def resolve_clean_rollback_target(
+    catalog: QuayEpochCatalogService,
+    from_epoch_id: int,
+    request: StormRollbackRequest,
+) -> int:
+    """解析封港回滚目标世代。
+
+    - 显式 target_epoch_id：必须位于当前活跃世代的 parent 血缘链上，否则拒绝（不得误用旁支）。
+    - 自动模式：沿当前世代血缘逐代向上，跳过废弃/回收世代以及仍含涉险船期的世代，
+      返回最近的清洁代；找不到则抛出 EpochNotFoundError。
+    """
+    if request.target_epoch_id is not None:
+        if not catalog.is_on_active_lineage(request.target_epoch_id):
+            raise EpochNotFoundError(
+                f"target_epoch_id {request.target_epoch_id} is not on the active lineage "
+                f"rooted at epoch {from_epoch_id}; refusing side-branch rollback"
+            )
+        return request.target_epoch_id
+
+    affected_imos = set(request.affected_vessel_imos)
+    affected_quays = set(request.affected_quay_codes)
+    lineage = catalog.get_epoch_lineage(from_epoch_id)
+    for ep in lineage:
+        if ep.epoch_id == from_epoch_id:
+            continue
+        if ep.status in {"ROLLED_BACK", "ABANDONED", "RECLAIMED"}:
+            continue
+        snapshot = catalog.load_epoch_snapshot(ep.epoch_id)
+        if _snapshot_contains_at_risk_slots(snapshot, affected_imos, affected_quays):
+            continue
+        return ep.epoch_id
+    raise EpochNotFoundError(
+        f"no clean ancestor epoch available on the active lineage before epoch {from_epoch_id}"
+    )
+
+
 def sign_voucher_payload(
     voucher_id: str,
     storm_notice_id: str,
@@ -124,15 +174,11 @@ def execute_storm_rollback(
         else pointer.lock_version
     )
 
-    if request.target_epoch_id is None:
-        prev = catalog.find_previous_safe_epoch(exclude_epoch_id=from_epoch_id)
-        if prev is None:
-            raise EpochNotFoundError(
-                f"no earlier safe epoch available before epoch {from_epoch_id}"
-            )
-        target_epoch_id = prev.epoch_id
-    else:
-        target_epoch_id = request.target_epoch_id
+    target_epoch_id = resolve_clean_rollback_target(
+        catalog=catalog,
+        from_epoch_id=from_epoch_id,
+        request=request,
+    )
 
     if target_epoch_id == from_epoch_id:
         raise ValueError(f"target_epoch_id ({target_epoch_id}) equals active epoch")

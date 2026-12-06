@@ -229,6 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rb.add_argument("--target-epoch", type=int, default=None, help="目标安全世代 ID")
     p_rb.add_argument("--reason", default="气象封港应急回滚", help="回滚原因说明")
     p_rb.add_argument("--voucher-out", default=None, help="原子 JSON 撤单凭证输出路径")
+    p_rb.add_argument("--at-risk-imo", action="append", default=[], help="涉险船舶 IMO（自动回滚跳过仍含该船期的世代，可多次传入）")
+    p_rb.add_argument("--at-risk-quay", action="append", default=[], help="涉险泊区代码（自动回滚跳过仍含该泊区船期的世代，可多次传入）")
 
     p_wd = sub.add_parser("withdraw", help="按船舶 IMO 或泊区定向撤船标墓碑")
     p_wd.add_argument("--storm-notice", required=True, help="预警或撤单通知编号")
@@ -292,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
                 target_epoch_id=args.target_epoch,
                 reason=args.reason,
                 voucher_output_path=args.voucher_out,
+                affected_vessel_imos=tuple(args.at_risk_imo),
+                affected_quay_codes=tuple(args.at_risk_quay),
             )
         )
         result = outcome.to_dict()

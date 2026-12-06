@@ -15,17 +15,28 @@ class StormRollbackRequest:
     reason: str = "气象封港应急回滚"
     expected_lock_version: int | None = None
     voucher_output_path: str | None = None
+    # 涉险船期过滤条件：自动回滚沿当前世代血缘找回不含任何涉险存活档期的最近清洁代。
+    affected_vessel_imos: tuple[str, ...] = field(default_factory=tuple)
+    affected_quay_codes: tuple[str, ...] = field(default_factory=tuple)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "StormRollbackRequest":
         target = raw.get("target_epoch_id")
         lock = raw.get("expected_lock_version")
+        imos = tuple(
+            sorted({str(v).strip().upper() for v in (raw.get("affected_vessel_imos") or ()) if str(v).strip()})
+        )
+        quays = tuple(
+            sorted({str(q).strip().upper() for q in (raw.get("affected_quay_codes") or ()) if str(q).strip()})
+        )
         return cls(
             storm_notice_id=str(raw.get("storm_notice_id") or "STORM-NOTICE-AUTO").strip(),
             target_epoch_id=int(target) if target is not None else None,
             reason=str(raw.get("reason") or "气象封港应急回滚").strip(),
             expected_lock_version=int(lock) if lock is not None else None,
             voucher_output_path=(str(raw["voucher_output_path"]).strip() if raw.get("voucher_output_path") else None),
+            affected_vessel_imos=imos,
+            affected_quay_codes=quays,
         )
 
 

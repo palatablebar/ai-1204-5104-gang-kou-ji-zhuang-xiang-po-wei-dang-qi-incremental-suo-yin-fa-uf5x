@@ -14,8 +14,10 @@ from .contracts import (
     EpochSnapshot,
 )
 from .epoch_ledger import (
+    UNSAFE_EPOCH_STATUSES,
     delete_reclaimable_epochs,
     fetch_active_pointer,
+    fetch_epoch_lineage,
     list_all_epochs,
     publish_epoch_cas,
     read_epoch_snapshot,
@@ -76,17 +78,31 @@ class QuayEpochCatalogService:
     def list_epochs(self) -> list[EpochMetadata]:
         return list_all_epochs(self.store)
 
+    def get_epoch_lineage(self, epoch_id: int) -> list[EpochMetadata]:
+        """返回给定世代沿 parent_epoch_id 向上的完整血缘（含自身，近→远）。"""
+        return fetch_epoch_lineage(self.store, epoch_id)
+
+    def is_on_active_lineage(self, candidate_epoch_id: int) -> bool:
+        """判断候选世代是否位于当前活跃世代的 parent 血缘链上。"""
+        pointer = self.get_active_pointer()
+        if pointer is None:
+            return False
+        lineage_ids = {ep.epoch_id for ep in fetch_epoch_lineage(self.store, pointer.active_epoch_id)}
+        return int(candidate_epoch_id) in lineage_ids
+
     def find_previous_safe_epoch(self, exclude_epoch_id: int) -> EpochMetadata | None:
-        epochs = list_all_epochs(self.store)
-        candidates = [
-            ep
-            for ep in epochs
-            if ep.epoch_id != exclude_epoch_id
-            and ep.status not in {"ROLLED_BACK", "RECLAIMED"}
-        ]
-        if not candidates:
-            return None
-        return candidates[-1]
+        """沿当前活跃世代的 parent 血缘找回最近的安全（非废弃）世代。
+
+        只在血缘链上选择，绝不跨旁支；已回滚/已废弃/已回收的世代一律跳过。
+        """
+        lineage = fetch_epoch_lineage(self.store, exclude_epoch_id)
+        for ep in lineage:
+            if ep.epoch_id == exclude_epoch_id:
+                continue
+            if ep.status in UNSAFE_EPOCH_STATUSES:
+                continue
+            return ep
+        return None
 
     def reclaim_old_epochs(
         self,

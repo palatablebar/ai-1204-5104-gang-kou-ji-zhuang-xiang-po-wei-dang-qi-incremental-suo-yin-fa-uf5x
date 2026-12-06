@@ -122,6 +122,78 @@ class TestQuayEpochCatalog(unittest.TestCase):
         with self.assertRaises(EpochNotFoundError):
             self.catalog.switch_active_epoch(2, expected_lock_version=ptr.lock_version)
 
+    def _build_three_linear_epochs(self):
+        s1 = [_slot("S-1")]
+        s2 = [_slot("S-1"), _slot("S-2", draft_m=16.0)]
+        s3 = [_slot("S-1"), _slot("S-3", draft_m=17.0)]
+        m1, _ = self.catalog.publish_epoch("ln1", s1, self.seg_svc.build_segment(s1).snapshot)
+        m2, _ = self.catalog.publish_epoch("ln2", s2, self.seg_svc.build_segment(s2).snapshot)
+        m3, p3 = self.catalog.publish_epoch("ln3", s3, self.seg_svc.build_segment(s3).snapshot)
+        return m1, m2, m3, p3
+
+    def test_lineage_walk_follows_parent_chain_only(self) -> None:
+        """get_epoch_lineage 严格沿 parent_epoch_id 回溯，不按编号猜测血缘。"""
+        m1, m2, m3, _ = self._build_three_linear_epochs()
+        self.assertEqual(
+            [ep.epoch_id for ep in self.catalog.get_epoch_lineage(m3.epoch_id)],
+            [m3.epoch_id, m2.epoch_id, m1.epoch_id],
+        )
+        self.assertTrue(self.catalog.is_on_active_lineage(m1.epoch_id))
+        self.assertTrue(self.catalog.is_on_active_lineage(m2.epoch_id))
+
+        # 制造旁支：ep3 改挂 ep1，ep2 脱离当前活跃血缘
+        with self.store.write_transaction() as conn:
+            conn.execute(
+                "UPDATE index_epochs SET parent_epoch_id = ? WHERE epoch_id = ?",
+                (m1.epoch_id, m3.epoch_id),
+            )
+        self.assertEqual(
+            [ep.epoch_id for ep in self.catalog.get_epoch_lineage(m3.epoch_id)],
+            [m3.epoch_id, m1.epoch_id],
+        )
+        self.assertFalse(self.catalog.is_on_active_lineage(m2.epoch_id))
+
+    def test_rollback_rejects_side_branch_and_marks_it_abandoned(self) -> None:
+        """回滚目标不在当前世代血缘上时拒绝；沿血缘回滚后旁支世代立即标记 ABANDONED 失效。"""
+        m1, m2, m3, p3 = self._build_three_linear_epochs()
+        with self.store.write_transaction() as conn:
+            conn.execute(
+                "UPDATE index_epochs SET parent_epoch_id = ? WHERE epoch_id = ?",
+                (m1.epoch_id, m3.epoch_id),
+            )
+
+        # 显式回滚到旁支 ep2 必须被血缘护栏拦截
+        with self.assertRaises(EpochNotFoundError):
+            self.catalog.switch_active_epoch(m2.epoch_id, expected_lock_version=p3.lock_version)
+
+        # 自动安全世代只沿血缘选择 ep1，绝不误跳编号更大的旁支 ep2
+        safe = self.catalog.find_previous_safe_epoch(exclude_epoch_id=m3.epoch_id)
+        assert safe is not None
+        self.assertEqual(safe.epoch_id, m1.epoch_id)
+
+        restored, new_ptr, prev = self.catalog.switch_active_epoch(
+            m1.epoch_id, expected_lock_version=p3.lock_version
+        )
+        self.assertEqual(prev, m3.epoch_id)
+        self.assertEqual(restored.epoch_id, m1.epoch_id)
+        statuses = {ep.epoch_id: ep.status for ep in self.catalog.list_epochs()}
+        self.assertEqual(statuses[m2.epoch_id], "ABANDONED")
+        self.assertEqual(statuses[m3.epoch_id], "ROLLED_BACK")
+        self.assertEqual(statuses[m1.epoch_id], "ACTIVE")
+
+        # ABANDONED 旁支在新指针下依旧不可切回
+        with self.assertRaises(EpochNotFoundError):
+            self.catalog.switch_active_epoch(m2.epoch_id, expected_lock_version=new_ptr.lock_version)
+
+    def test_find_previous_safe_epoch_skips_discarded_ancestors_on_chain(self) -> None:
+        """血缘上已废弃（ROLLED_BACK/ABANDONED/RECLAIMED）的世代不能作为安全回退目标。"""
+        m1, m2, m3, _ = self._build_three_linear_epochs()
+        with self.store.write_transaction() as conn:
+            conn.execute("UPDATE index_epochs SET status = 'ABANDONED' WHERE epoch_id = ?", (m2.epoch_id,))
+        safe = self.catalog.find_previous_safe_epoch(exclude_epoch_id=m3.epoch_id)
+        assert safe is not None
+        self.assertEqual(safe.epoch_id, m1.epoch_id)
+
 
 if __name__ == "__main__":
     unittest.main()

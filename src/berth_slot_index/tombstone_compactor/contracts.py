@@ -41,6 +41,7 @@ class CompactionPlan:
     tombstone_ratio: float
     should_compact: bool
     reclaimable_epoch_ids: tuple[int, ...]
+    voucher_protected_epoch_ids: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -51,6 +52,7 @@ class CompactionPlan:
             "tombstone_ratio": round(self.tombstone_ratio, 4),
             "should_compact": self.should_compact,
             "reclaimable_epoch_ids": list(self.reclaimable_epoch_ids),
+            "voucher_protected_epoch_ids": list(self.voucher_protected_epoch_ids),
         }
 
 

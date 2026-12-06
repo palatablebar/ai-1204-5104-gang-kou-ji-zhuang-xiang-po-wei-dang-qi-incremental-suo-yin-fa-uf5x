@@ -50,6 +50,44 @@ def _row_to_slot(row: sqlite3.Row) -> BerthSlotSpec:
     )
 
 
+# 不允许作为回滚目标的世代状态：回滚废弃尖峰、旁支废弃世代与已回收世代。
+UNSAFE_EPOCH_STATUSES = frozenset({"ROLLED_BACK", "ABANDONED", "RECLAIMED"})
+
+
+def _walk_parent_chain(conn: sqlite3.Connection, start_epoch_id: int) -> list[int]:
+    """沿 parent_epoch_id 血缘从给定世代向上回溯，返回包含起点的有序世代 ID 列表。"""
+    lineage_ids: list[int] = []
+    current: int | None = int(start_epoch_id)
+    seen: set[int] = set()
+    while current is not None and current not in seen:
+        seen.add(current)
+        lineage_ids.append(current)
+        row = conn.execute(
+            "SELECT parent_epoch_id FROM index_epochs WHERE epoch_id = ?",
+            (current,),
+        ).fetchone()
+        if row is None:
+            break
+        parent = row["parent_epoch_id"]
+        current = int(parent) if parent is not None else None
+    return lineage_ids
+
+
+def fetch_epoch_lineage(store: QuayWalStore, epoch_id: int) -> list[EpochMetadata]:
+    """读取某世代沿 parent_epoch_id 向上的完整血缘（首元素为该世代本身）。"""
+    with store.read_connection() as conn:
+        lineage_ids = _walk_parent_chain(conn, epoch_id)
+        if not lineage_ids:
+            return []
+        placeholders = ",".join("?" for _ in lineage_ids)
+        rows = conn.execute(
+            f"SELECT * FROM index_epochs WHERE epoch_id IN ({placeholders})",
+            tuple(lineage_ids),
+        ).fetchall()
+    row_by_id = {int(row["epoch_id"]): row for row in rows}
+    return [_row_to_metadata(row_by_id[eid]) for eid in lineage_ids if eid in row_by_id]
+
+
 def fetch_active_pointer(store: QuayWalStore) -> ActiveEpochPointer | None:
     with store.read_connection() as conn:
         row = conn.execute(
@@ -247,6 +285,15 @@ def switch_active_epoch_cas(
         if str(target_row["status"]) == "RECLAIMED":
             raise EpochNotFoundError(f"target epoch {target_epoch_id} was already reclaimed")
 
+        # 血缘护栏：回滚目标必须位于当前活跃世代的 parent_epoch_id 血缘链上，
+        # 杜绝误用旁支世代（TRAP 防线：回滚不得跳血缘）。
+        lineage_ids = set(_walk_parent_chain(conn, previous_epoch_id))
+        if target_epoch_id not in lineage_ids:
+            raise EpochNotFoundError(
+                f"target epoch {target_epoch_id} is not on the active lineage rooted at "
+                f"epoch {previous_epoch_id}; side-branch rollback is forbidden"
+            )
+
         new_lock = current_lock + 1
         updated = conn.execute(
             """
@@ -260,6 +307,19 @@ def switch_active_epoch_cas(
             raise EpochConflictError("atomic rollback CAS failed to update pointer")
 
         if previous_epoch_id != target_epoch_id:
+            # 旁支废弃：不在目标世代血缘上、且尚未回收的历史世代一律标记 ABANDONED，
+            # 使其在当前检索与后续自动回滚目标选择中立即失效。
+            placeholders = ",".join("?" for _ in lineage_ids)
+            conn.execute(
+                f"""
+                UPDATE index_epochs
+                SET status = 'ABANDONED'
+                WHERE epoch_id NOT IN ({placeholders})
+                  AND status NOT IN ('RECLAIMED', 'ABANDONED')
+                """,
+                tuple(lineage_ids),
+            )
+            # 当前活跃尖峰标记为回滚废弃（其同时不在目标血缘集合内，ABANDONED 覆盖以 ROLLED_BACK 为准）。
             conn.execute(
                 "UPDATE index_epochs SET status = ? WHERE epoch_id = ?",
                 (mark_aborted_status, previous_epoch_id),
