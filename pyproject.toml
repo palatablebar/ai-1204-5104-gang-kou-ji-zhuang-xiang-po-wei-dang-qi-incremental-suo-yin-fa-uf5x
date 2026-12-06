@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "berth-slot-index"
+version = "1.0.0"
+description = "Container terminal berth window incremental inverted index publishing, ranking retrieval, and storm withdrawal rollback engine"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+berth-slot-index = "berth_slot_index.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

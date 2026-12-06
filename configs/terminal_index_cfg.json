@@ -1,0 +1,42 @@
+{
+  "terminal_id": "CNSHA-YANGSHAN-P4",
+  "terminal_name": "洋山四期自动化集装箱码头",
+  "draft_limits_m": {
+    "min_m": 6.0,
+    "max_m": 22.0,
+    "bucket_step_m": 0.5,
+    "under_keel_safety_m": 0.8
+  },
+  "crane_limits": {
+    "min_cranes": 1,
+    "max_cranes": 16,
+    "bucket_thresholds": [2, 4, 6, 8, 10]
+  },
+  "reefer_limits": {
+    "min_plugs": 0,
+    "max_plugs": 2400,
+    "bucket_thresholds": [50, 150, 300, 600, 1000]
+  },
+  "window_policy": {
+    "min_duration_minutes": 30,
+    "max_duration_hours": 168,
+    "allow_exact_adjacency": true
+  },
+  "bm25": {
+    "k1": 1.35,
+    "b": 0.72
+  },
+  "fusion_weights": {
+    "bm25_text": 0.34,
+    "draft_margin": 0.28,
+    "crane_fit": 0.18,
+    "reefer_headroom": 0.10,
+    "window_overlap": 0.10
+  },
+  "softmax_temperature": 1.0,
+  "compaction": {
+    "retain_recent_epochs": 4,
+    "tombstone_ratio_trigger": 0.20
+  },
+  "voucher_signing_salt": "CNSHA-BERTH-EPOCH-V1"
+}

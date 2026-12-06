@@ -1,0 +1,18 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18304:8000"
+    environment:
+      BERTH_INDEX_HOST: "0.0.0.0"
+      BERTH_INDEX_PORT: "8000"
+      BERTH_INDEX_DB_PATH: "/data/berth_slot_index.db"
+      BERTH_INDEX_CONFIG_PATH: "/app/configs/terminal_index_cfg.json"
+    volumes:
+      - berth_index_wal_data:/data
+    restart: unless-stopped
+
+volumes:
+  berth_index_wal_data:
